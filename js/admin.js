@@ -280,6 +280,7 @@
     invoiceProperty: $("invoiceProperty"),
     invoiceBillingContact: $("invoiceBillingContact"),
     invoiceBillingNewBtn: $("invoiceBillingNewBtn"),
+    invoiceBillingDeleteBtn: $("invoiceBillingDeleteBtn"),
     billingContactModal: $("billingContactModal"),
     billingContactName: $("billingContactName"),
     billingContactEmail: $("billingContactEmail"),
@@ -2989,6 +2990,7 @@
     billingControls.style.gap = "8px";
     billingControls.style.flexWrap = "wrap";
     const billingSelect = document.createElement("select");
+    billingSelect.id = "propertyBillingContact";
     billingSelect.className = "input";
     billingSelect.style.minWidth = "220px";
     populateBillingContactSelect(billingSelect, property.billing_contact_id);
@@ -5659,13 +5661,64 @@
     };
   }
 
+  const invoiceContactFields = {
+    invoiceCustomerName: "name",
+    invoiceCustomerEmail: "email",
+    invoiceCustomerTaxId: "tax_id",
+    invoiceCustomerCountry: "country",
+    invoiceCustomerAddress: "address"
+  };
+
   function fillInvoiceCustomerFromContact(contact) {
-    if (!contact) return;
-    if (els.invoiceCustomerName) els.invoiceCustomerName.value = contact.name || "";
-    if (els.invoiceCustomerEmail) els.invoiceCustomerEmail.value = contact.email || "";
-    if (els.invoiceCustomerTaxId) els.invoiceCustomerTaxId.value = contact.tax_id || "";
-    if (els.invoiceCustomerCountry) els.invoiceCustomerCountry.value = contact.country || "";
-    if (els.invoiceCustomerAddress) els.invoiceCustomerAddress.value = contact.address || "";
+    for (const [field, key] of Object.entries(invoiceContactFields)) {
+      if (els[field]) els[field].value = contact[key] || "";
+    }
+  }
+
+  async function deleteSelectedBillingContact() {
+    const button = els.invoiceBillingDeleteBtn;
+    if (button.disabled) return;
+    const { t } = window.CN_ADMIN_I18N;
+    const select = els.invoiceBillingContact;
+    const contact = getBillingContactById(select.value);
+    if (!contact) {
+      toast(t("billing.select_to_delete", "Select the billing contact you want to delete first."), "error");
+      return;
+    }
+    const prompt = t("billing.confirm_delete", "Permanently delete this billing contact?");
+    if (!window.confirm(prompt + "\n\n" + formatBillingContactLabel(contact))) return;
+
+    button.disabled = true;
+    try {
+      const { data, error } = await CN.sb.rpc("delete_unused_billing_contact", { p_contact_id: contact.id });
+      if (error) throw error;
+      if (data === "in_use") {
+        toast(t("billing.in_use", "This contact is assigned to a property. Select a replacement on the property before deleting it."), "error");
+        return;
+      }
+      if (data !== "deleted" && data !== "not_found") {
+        throw new Error(t("billing.delete_failed", "Could not delete the billing contact."));
+      }
+
+      if (select.value === contact.id) {
+        select.value = "";
+        // Preserve any customer details the admin has already edited in this draft.
+        for (const [field, key] of Object.entries(invoiceContactFields)) {
+          if (els[field] && els[field].value === (contact[key] || "")) els[field].value = "";
+        }
+      }
+      state.billingContacts = state.billingContacts.filter((row) => row.id !== contact.id);
+      populateInvoiceBillingContactSelect();
+      const propertySelect = $("propertyBillingContact");
+      if (propertySelect) {
+        populateBillingContactSelect(propertySelect, propertySelect.value);
+        propertySelect.disabled = !state.billingContacts.length;
+      }
+      if (data === "deleted") toast(t("billing.deleted", "Billing contact deleted."), "ok");
+      else toast(t("billing.not_found", "This billing contact is no longer available."), "info");
+    } finally {
+      button.disabled = false;
+    }
   }
 
   function getInvoiceItemRows() {
@@ -5867,6 +5920,11 @@
     }
     if (els.invoiceBillingNewBtn) {
       els.invoiceBillingNewBtn.addEventListener("click", () => openBillingContactModal(null));
+    }
+    if (els.invoiceBillingDeleteBtn) {
+      els.invoiceBillingDeleteBtn.addEventListener("click", () => {
+        deleteSelectedBillingContact().catch((e) => toast(e.message || String(e), "error"));
+      });
     }
     if (els.invoiceSaveBtn) {
       els.invoiceSaveBtn.addEventListener("click", () => {

@@ -27,6 +27,14 @@
     "tabs.finance": "Penzugyi riport",
     "tabs.activities": "Tevekenysegek",
     "tabs.invoices": "Szamlak",
+    "billing.new": "Új kapcsolat",
+    "billing.delete": "Kapcsolat törlése",
+    "billing.select_to_delete": "Először válaszd ki a törölni kívánt számlázási kapcsolatot.",
+    "billing.confirm_delete": "Végleg törlöd ezt a számlázási kapcsolatot?",
+    "billing.in_use": "Ez a kapcsolat ingatlanhoz tartozik. Törlés előtt válassz helyette másikat az ingatlan adatlapján.",
+    "billing.deleted": "Számlázási kapcsolat törölve.",
+    "billing.not_found": "Ez a kapcsolat már nem érhető el.",
+    "billing.delete_failed": "A kapcsolat törlése sikertelen.",
     "tabs.modules": "Modulok",
     "properties.heading": "Ugyfelek es ingatlanok",
     "properties.sub": "Kereses -> ingatlan kivalasztasa -> utemezes/szerkesztes/session.",
@@ -222,7 +230,9 @@
     ["#adminTabModules .portal-admin-head .section-sub", "modules.sub", "Choose which workspace tabs are visible for this tenant. Everything stays available in the background and can be enabled later."],
     ["#timelineAddSave", "timeline.add_booking", "Add booking"],
     ["#activitySave", "common.save", "Save"],
-    ["#billingContactSave", "common.save", "Save"]
+    ["#billingContactSave", "common.save", "Save"],
+    ["#invoiceBillingNewBtn", "billing.new", "New contact"],
+    ["#invoiceBillingDeleteBtn", "billing.delete", "Delete contact"]
   ];
 
   const STATIC_PLACEHOLDER_BINDINGS = [
