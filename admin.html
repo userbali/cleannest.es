@@ -323,19 +323,31 @@
 <div class="portal-admin-head">
 <div>
 <h3 style="margin:0;">Financial report</h3>
-<p class="section-sub" style="margin:6px 0 0;">Monthly revenue vs expenses with property and daily breakdown.</p>
+<p class="section-sub" style="margin:6px 0 0;">Revenue, expenses and profit by period and property.</p>
 </div>
 <div class="timeline-head-controls">
 <div class="timeline-head-group">
+<select aria-label="Reporting period" class="input" id="financePeriod">
+<option value="month">Monthly</option>
+<option value="ytd">Year to date</option>
+</select>
 <input aria-label="Month" class="input" id="financeMonth" type="month"/>
+<span class="small-note" id="financeYearRange" hidden></span>
 <select aria-label="Property" class="input" id="financeProperty">
 <option value="">All properties</option>
 </select>
 <button class="btn" id="financeResetFilters" type="button">Reset</button>
-<button class="btn" id="financeExportCsv" type="button">CSV</button>
+<button class="btn" id="financeExportCsv" type="button" disabled>CSV</button>
+</div>
+<form id="financeTaxForm" class="timeline-head-group">
+<label for="financeTaxRate">Profit tax rate (%)</label>
+<input class="input" id="financeTaxRate" type="number" inputmode="decimal" min="0" max="100" step="0.01" required disabled style="width:7em;"/>
+<button class="btn" id="financeTaxSave" type="submit" disabled>Save rate</button>
+</form>
 </div>
 </div>
-</div>
+<p class="small-note">Estimated tax is based on positive profit after expenses for the selected period and properties.</p>
+<div id="financeResults" hidden>
 <div class="finance-kpis" id="financeKpis">
 <div class="card finance-kpi">
 <div class="small-note">Revenue</div>
@@ -346,11 +358,12 @@
 <div class="finance-kpi__value" id="financeExpensesValue">EUR 0.00</div>
 </div>
 <div class="card finance-kpi">
-<div class="small-note">Profit</div>
+<div class="small-note">After-tax profit</div>
 <div class="finance-kpi__value" id="financeProfitValue">EUR 0.00</div>
+<div class="small-note"><span>Estimated tax</span> · <span id="financeTaxValue">—</span></div>
 </div>
 <div class="card finance-kpi">
-<div class="small-note">Margin</div>
+<div class="small-note">After-tax margin</div>
 <div class="finance-kpi__value" id="financeMarginValue">0%</div>
 </div>
 </div>
@@ -359,8 +372,9 @@
 <div id="financePropertyTable"></div>
 </div>
 <div class="card" style="margin-top:12px;">
-<div class="card-h">By day</div>
-<div id="financeDayTable"></div>
+<div class="card-h" id="financeDateHeading">By day</div>
+<div id="financeDateTable"></div>
+</div>
 </div>
 </div>
 <div id="adminTabInvoices" style="display:none;">
@@ -791,5 +805,5 @@
 
 
 
-<script src="https://unpkg.com/@supabase/supabase-js@2"></script><script src="config.js?v=20260820-canary-time"></script><script src="js/theme.js?v=20260820-canary-default"></script><script src="js/app-core.js?v=20260820-canary-time"></script><script src="js/ui.js"></script><script src="lightbox.js"></script><script src="js/admin-i18n.js?v=billing-contact-delete"></script><script src="js/admin.js?v=billing-contact-delete"></script></body>
+<script src="https://unpkg.com/@supabase/supabase-js@2"></script><script src="config.js?v=20260820-canary-time"></script><script src="js/theme.js?v=20260820-canary-default"></script><script src="js/app-core.js?v=20260820-canary-time"></script><script src="js/ui.js"></script><script src="lightbox.js"></script><script src="js/admin-i18n.js?v=finance-profit-tax"></script><script src="js/admin.js?v=finance-profit-tax"></script></body>
 </html>

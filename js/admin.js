@@ -69,11 +69,13 @@
         rows: []
       },
       finance: {
-        month: "",
+        period: null,
         propertyId: "",
+        taxRate: null,
+        refreshId: 0,
         kpi: { revenue: 0, expenses: 0, profit: 0, margin: 0 },
         propertyRows: [],
-        dayRows: []
+        dateRows: []
       },
       activities: {
         month: ""
@@ -198,15 +200,23 @@
     expenseCancelBtn: $("expenseCancelBtn"),
     expensesList: $("expensesList"),
     financeMonth: $("financeMonth"),
+    financePeriod: $("financePeriod"),
+    financeYearRange: $("financeYearRange"),
     financeProperty: $("financeProperty"),
     financeResetFilters: $("financeResetFilters"),
     financeExportCsv: $("financeExportCsv"),
     financeRevenueValue: $("financeRevenueValue"),
     financeExpensesValue: $("financeExpensesValue"),
+    financeTaxForm: $("financeTaxForm"),
+    financeTaxRate: $("financeTaxRate"),
+    financeTaxSave: $("financeTaxSave"),
+    financeTaxValue: $("financeTaxValue"),
+    financeResults: $("financeResults"),
     financeProfitValue: $("financeProfitValue"),
     financeMarginValue: $("financeMarginValue"),
     financePropertyTable: $("financePropertyTable"),
-    financeDayTable: $("financeDayTable"),
+    financeDateHeading: $("financeDateHeading"),
+    financeDateTable: $("financeDateTable"),
     activitiesMonth: $("activitiesMonth"),
     activityNewBtn: $("activityNewBtn"),
     activityTypeNewBtn: $("activityTypeNewBtn"),
@@ -5210,54 +5220,39 @@
     return Number.isFinite(amount) ? amount : 0;
   }
 
-  async function loadFinanceTasks(startDate, endDate, propertyId) {
-    let query = CN.sb
-      .from("tasks")
-      .select("id, day_date, price, add_ons, property_id, property:properties(city, address, price)")
-      .eq("tenant_id", tenantId)
-      .eq("status", "done")
-      .gte("day_date", toDateInputValue(startDate))
-      .lte("day_date", toDateInputValue(endDate))
-      .order("day_date", { ascending: true });
-    if (propertyId) query = query.eq("property_id", propertyId);
-    const { data, error } = await query;
-    if (error) throw error;
-    return data || [];
+  function getFinancePeriod(mode, month) {
+    if (mode === "ytd") {
+      const end = TIME.todayKey();
+      return { mode, start: end.slice(0, 4) + "-01-01", end };
+    }
+    const date = fromMonthInputValue(month) || businessToday();
+    return { mode: "month", start: toDateInputValue(startOfMonth(date)), end: toDateInputValue(endOfMonth(date)) };
   }
 
-  async function loadFinanceActivities(startDate, endDate, propertyId) {
-    let query = CN.sb
-      .from("activities")
-      .select("id, day_date, price, property_id, property:properties(city, address)")
-      .eq("tenant_id", tenantId)
-      .eq("status", "done")
-      .gte("day_date", toDateInputValue(startDate))
-      .lte("day_date", toDateInputValue(endDate))
-      .order("day_date", { ascending: true });
-    if (propertyId) query = query.eq("property_id", propertyId);
-    const { data, error } = await query;
-    if (error) throw error;
-    return data || [];
+  async function loadFinanceRows(table, columns, period, propertyId) {
+    const isExpense = table === "expenses";
+    const dateColumn = isExpense ? "expense_date" : "day_date";
+    const rows = [];
+    let lastId;
+    for (;;) {
+      let query = CN.sb.from(table).select(columns).eq("tenant_id", tenantId)
+        .gte(dateColumn, period.start).lte(dateColumn, period.end)
+        .order("id", { ascending: true }).limit(1000);
+      if (!isExpense) query = query.eq("status", "done");
+      if (propertyId) query = query.eq("property_id", propertyId);
+      if (lastId) query = query.gt("id", lastId);
+      const { data, error } = await query;
+      if (error) throw error;
+      if (!data.length) return rows;
+      rows.push(...data);
+      lastId = data[data.length - 1].id;
+    }
   }
 
-  async function loadFinanceExpenses(startDate, endDate, propertyId) {
-    let query = CN.sb
-      .from("expenses")
-      .select("id, expense_date, amount, property_id, property:properties(city, address)")
-      .eq("tenant_id", tenantId)
-      .gte("expense_date", toDateInputValue(startDate))
-      .lte("expense_date", toDateInputValue(endDate))
-      .order("expense_date", { ascending: true });
-    if (propertyId) query = query.eq("property_id", propertyId);
-    const { data, error } = await query;
-    if (error) throw error;
-    return data || [];
-  }
-
-  function buildFinanceReport(tasks, activities, expenses) {
+  function buildFinanceReport(tasks, activities, expenses, period) {
     const kpi = { revenue: 0, expenses: 0, profit: 0, margin: 0 };
     const propertyMap = new Map();
-    const dayMap = new Map();
+    const dateMap = new Map();
 
     const ensurePropertyRow = (key, label) => {
       if (!propertyMap.has(key)) {
@@ -5275,10 +5270,11 @@
       return propertyMap.get(key);
     };
 
-    const ensureDayRow = (day) => {
-      if (!dayMap.has(day)) {
-        dayMap.set(day, {
-          day,
+    const ensureDateRow = (day) => {
+      const date = period.mode === "ytd" ? day.slice(0, 7) : day;
+      if (!dateMap.has(date)) {
+        dateMap.set(date, {
+          date,
           revenue: 0,
           expenses: 0,
           profit: 0,
@@ -5287,11 +5283,11 @@
           expenseCount: 0
         });
       }
-      return dayMap.get(day);
+      return dateMap.get(date);
     };
 
     (Array.isArray(tasks) ? tasks : []).forEach((task) => {
-      const amount = getFinanceTaskRevenue(task);
+      const amount = Math.round((getFinanceTaskRevenue(task) + Number.EPSILON) * 100) / 100;
       const propKey = task && task.property_id ? String(task.property_id) : "__none__";
       const propLabel = getFinancePropertyLabel(task ? task.property_id : "", task ? task.property : null);
       const dayKey = task && task.day_date ? String(task.day_date) : "";
@@ -5300,14 +5296,14 @@
       pRow.revenue += amount;
       pRow.taskCount += 1;
       if (dayKey) {
-        const dRow = ensureDayRow(dayKey);
+        const dRow = ensureDateRow(dayKey);
         dRow.revenue += amount;
         dRow.taskCount += 1;
       }
     });
 
     (Array.isArray(activities) ? activities : []).forEach((activity) => {
-      const amount = getFinanceActivityRevenue(activity);
+      const amount = Math.round((getFinanceActivityRevenue(activity) + Number.EPSILON) * 100) / 100;
       const propKey = activity && activity.property_id ? String(activity.property_id) : "__none__";
       const propLabel = getFinancePropertyLabel(activity ? activity.property_id : "", activity ? activity.property : null);
       const dayKey = activity && activity.day_date ? String(activity.day_date) : "";
@@ -5316,14 +5312,14 @@
       pRow.revenue += amount;
       pRow.activityCount += 1;
       if (dayKey) {
-        const dRow = ensureDayRow(dayKey);
+        const dRow = ensureDateRow(dayKey);
         dRow.revenue += amount;
         dRow.activityCount += 1;
       }
     });
 
     (Array.isArray(expenses) ? expenses : []).forEach((expense) => {
-      const amount = getFinanceExpenseAmount(expense);
+      const amount = Math.round((getFinanceExpenseAmount(expense) + Number.EPSILON) * 100) / 100;
       const propKey = expense && expense.property_id ? String(expense.property_id) : "__none__";
       const propLabel = getFinancePropertyLabel(expense ? expense.property_id : "", expense ? expense.property : null);
       const dayKey = expense && expense.expense_date ? String(expense.expense_date) : "";
@@ -5332,32 +5328,57 @@
       pRow.expenses += amount;
       pRow.expenseCount += 1;
       if (dayKey) {
-        const dRow = ensureDayRow(dayKey);
+        const dRow = ensureDateRow(dayKey);
         dRow.expenses += amount;
         dRow.expenseCount += 1;
       }
     });
 
-    const propertyRows = Array.from(propertyMap.values()).map((row) => {
-      const profit = row.revenue - row.expenses;
-      return { ...row, profit };
-    }).sort((a, b) => String(a.label || "").localeCompare(String(b.label || "")));
+    const propertyRows = Array.from(propertyMap.values()).sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
+    const dateRows = Array.from(dateMap.values()).sort((a, b) => b.date.localeCompare(a.date));
 
-    const dayRows = Array.from(dayMap.values()).map((row) => {
-      const profit = row.revenue - row.expenses;
-      return { ...row, profit };
-    }).sort((a, b) => String(b.day || "").localeCompare(String(a.day || "")));
+    return { period, kpi, propertyRows, dateRows };
+  }
 
-    kpi.profit = kpi.revenue - kpi.expenses;
+  function applyFinanceTax({ kpi, propertyRows, dateRows }, rate) {
+    const profitCents = (row) => Math.round(row.revenue * 100) - Math.round(row.expenses * 100);
+    const gross = profitCents(kpi);
+    const tax = Math.round(Math.max(0, gross) * Math.round(rate * 100) / 10000);
+    kpi.tax = tax / 100;
+    kpi.profit = (gross - tax) / 100;
     kpi.margin = kpi.revenue > 0 ? (kpi.profit / kpi.revenue) * 100 : 0;
 
-    return { kpi, propertyRows, dayRows };
+    // Allocate the same period tax to each breakdown. Cumulative rounding keeps the totals exact.
+    for (const rows of [propertyRows, dateRows]) {
+      const positiveProfit = rows.reduce((sum, row) => sum + Math.max(0, profitCents(row)), 0);
+      let cumulativeProfit = 0;
+      let allocated = 0;
+      for (const row of rows) {
+        const grossCents = profitCents(row);
+        cumulativeProfit += Math.max(0, grossCents);
+        const cumulativeTax = positiveProfit ? Math.round(tax * (cumulativeProfit / positiveProfit)) : 0;
+        const share = cumulativeTax - allocated;
+        row.tax = share / 100;
+        row.profit = (grossCents - share) / 100;
+        allocated = cumulativeTax;
+      }
+    }
+  }
+
+  function renderFinanceReport() {
+    applyFinanceTax(state.finance, state.finance.taxRate);
+    renderFinanceKpis(state.finance.kpi);
+    renderFinancePropertyTable(state.finance.propertyRows);
+    const annual = state.finance.period.mode === "ytd";
+    els.financeDateHeading.textContent = annual ? "By month" : "By day";
+    renderFinanceDateTable(state.finance.dateRows, annual);
   }
 
   function renderFinanceKpis(kpi) {
     if (els.financeRevenueValue) els.financeRevenueValue.textContent = formatCurrency(kpi.revenue || 0);
     if (els.financeExpensesValue) els.financeExpensesValue.textContent = formatCurrency(kpi.expenses || 0);
     if (els.financeProfitValue) els.financeProfitValue.textContent = formatCurrency(kpi.profit || 0);
+    els.financeTaxValue.textContent = formatCurrency(kpi.tax) + " (" + state.finance.taxRate + "%)";
     if (els.financeMarginValue) {
       const margin = Number(kpi && kpi.margin);
       els.financeMarginValue.textContent = `${Number.isFinite(margin) ? margin.toFixed(1) : "0.0"}%`;
@@ -5367,7 +5388,7 @@
   function renderFinancePropertyTable(rows) {
     if (!els.financePropertyTable) return;
     if (!rows.length) {
-      els.financePropertyTable.innerHTML = '<div class="empty-state"><div class="empty-state__msg">No data for this month.</div></div>';
+      els.financePropertyTable.innerHTML = '<div class="empty-state"><div class="empty-state__msg">No data for this period.</div></div>';
       return;
     }
     const wrap = document.createElement("div");
@@ -5380,7 +5401,8 @@
         <th>Property</th>
         <th>Revenue</th>
         <th>Expenses</th>
-        <th>Profit</th>
+        <th>Estimated tax</th>
+        <th>After-tax profit</th>
         <th>Tasks</th>
         <th>Activities</th>
         <th>Expense items</th>
@@ -5394,6 +5416,7 @@
         item.label || "No property",
         formatCurrency(item.revenue || 0),
         formatCurrency(item.expenses || 0),
+        formatCurrency(item.tax),
         formatCurrency(item.profit || 0),
         String(Number(item.taskCount || 0)),
         String(Number(item.activityCount || 0)),
@@ -5412,10 +5435,10 @@
     els.financePropertyTable.appendChild(wrap);
   }
 
-  function renderFinanceDayTable(rows) {
-    if (!els.financeDayTable) return;
+  function renderFinanceDateTable(rows, annual) {
+    if (!els.financeDateTable) return;
     if (!rows.length) {
-      els.financeDayTable.innerHTML = '<div class="empty-state"><div class="empty-state__msg">No data for this month.</div></div>';
+      els.financeDateTable.innerHTML = '<div class="empty-state"><div class="empty-state__msg">No data for this period.</div></div>';
       return;
     }
     const wrap = document.createElement("div");
@@ -5425,10 +5448,11 @@
     const thead = document.createElement("thead");
     thead.innerHTML = `
       <tr>
-        <th>Date</th>
+        <th>${annual ? "Month" : "Date"}</th>
         <th>Revenue</th>
         <th>Expenses</th>
-        <th>Profit</th>
+        <th>Estimated tax</th>
+        <th>After-tax profit</th>
         <th>Tasks</th>
         <th>Activities</th>
         <th>Expense items</th>
@@ -5439,9 +5463,10 @@
     rows.forEach((item) => {
       const row = document.createElement("tr");
       const cells = [
-        item.day || "-",
+        item.date,
         formatCurrency(item.revenue || 0),
         formatCurrency(item.expenses || 0),
+        formatCurrency(item.tax),
         formatCurrency(item.profit || 0),
         String(Number(item.taskCount || 0)),
         String(Number(item.activityCount || 0)),
@@ -5456,39 +5481,55 @@
     });
     table.appendChild(tbody);
     wrap.appendChild(table);
-    els.financeDayTable.innerHTML = "";
-    els.financeDayTable.appendChild(wrap);
+    els.financeDateTable.innerHTML = "";
+    els.financeDateTable.appendChild(wrap);
+  }
+
+  async function loadFinanceTaxRate() {
+    const { data, error } = await CN.sb.from("tenant_settings")
+      .select("profit_tax_rate").eq("tenant_id", tenantId).maybeSingle();
+    if (error) throw error;
+    return data ? Number(data.profit_tax_rate) : 0;
   }
 
   async function refreshFinanceReport() {
     if (!els.financeMonth) return;
-    const monthDate = fromMonthInputValue(els.financeMonth.value) || businessToday();
-    const startDate = startOfMonth(monthDate);
-    const endDate = endOfMonth(monthDate);
+    const refreshId = ++state.finance.refreshId;
+    els.financeResults.hidden = true;
+    els.financeExportCsv.disabled = true;
+    const period = getFinancePeriod(els.financePeriod.value, els.financeMonth.value);
+    els.financeMonth.hidden = period.mode === "ytd";
+    els.financeYearRange.hidden = period.mode !== "ytd";
+    els.financeYearRange.textContent = period.start + " – " + period.end;
     const propertyId = els.financeProperty ? String(els.financeProperty.value || "").trim() : "";
-    state.finance.month = toMonthInputValue(startDate);
     state.finance.propertyId = propertyId;
 
     let missingExpensesTable = false;
-    const [tasks, activities, expenses] = await Promise.all([
-      loadFinanceTasks(startDate, endDate, propertyId),
-      loadFinanceActivities(startDate, endDate, propertyId),
-      loadFinanceExpenses(startDate, endDate, propertyId).catch((e) => {
+    const [tasks, activities, expenses, taxRate] = await Promise.all([
+      loadFinanceRows("tasks", "id, day_date, price, add_ons, property_id, property:properties(city, address, price)", period, propertyId),
+      loadFinanceRows("activities", "id, day_date, price, property_id, property:properties(city, address)", period, propertyId),
+      loadFinanceRows("expenses", "id, expense_date, amount, property_id, property:properties(city, address)", period, propertyId).catch((e) => {
         if (isMissingExpensesTableError(e)) {
           missingExpensesTable = true;
           return [];
         }
         throw e;
-      })
+      }),
+      state.finance.taxRate ?? loadFinanceTaxRate()
     ]);
 
-    const report = buildFinanceReport(tasks, activities, expenses);
-    state.finance.kpi = report.kpi;
-    state.finance.propertyRows = report.propertyRows;
-    state.finance.dayRows = report.dayRows;
-    renderFinanceKpis(report.kpi);
-    renderFinancePropertyTable(report.propertyRows);
-    renderFinanceDayTable(report.dayRows);
+    if (refreshId !== state.finance.refreshId) return;
+    if (state.finance.taxRate === null) {
+      state.finance.taxRate = taxRate;
+      els.financeTaxRate.value = String(taxRate);
+      els.financeTaxRate.disabled = false;
+      els.financeTaxSave.disabled = false;
+    }
+    const report = buildFinanceReport(tasks, activities, expenses, period);
+    Object.assign(state.finance, report);
+    renderFinanceReport();
+    els.financeResults.hidden = false;
+    els.financeExportCsv.disabled = false;
 
     if (missingExpensesTable) {
       toast("Expenses table is missing. Run db_expenses_module.sql first.", "error");
@@ -5498,16 +5539,20 @@
   function exportFinanceCsv() {
     const kpi = state.finance.kpi || { revenue: 0, expenses: 0, profit: 0, margin: 0 };
     const propertyRows = state.finance.propertyRows || [];
-    const dayRows = state.finance.dayRows || [];
+    const { period, dateRows } = state.finance;
+    const annual = period.mode === "ytd";
     const rows = [];
 
-    rows.push(["summary", "month_total", formatAmount(kpi.revenue), formatAmount(kpi.expenses), formatAmount(kpi.profit), `${Number(kpi.margin || 0).toFixed(1)}%`, "", "", ""]);
+    const rate = state.finance.taxRate + "%";
+    rows.push(["summary", annual ? "year_to_date_total" : "month_total", formatAmount(kpi.revenue), formatAmount(kpi.expenses), rate, formatAmount(kpi.tax), formatAmount(kpi.profit), `${Number(kpi.margin || 0).toFixed(1)}%`, "", "", ""]);
     propertyRows.forEach((item) => {
       rows.push([
         "property",
         item.label || "No property",
         formatAmount(item.revenue || 0),
         formatAmount(item.expenses || 0),
+        rate,
+        formatAmount(item.tax),
         formatAmount(item.profit || 0),
         "",
         String(Number(item.taskCount || 0)),
@@ -5515,12 +5560,14 @@
         String(Number(item.expenseCount || 0))
       ]);
     });
-    dayRows.forEach((item) => {
+    dateRows.forEach((item) => {
       rows.push([
-        "day",
-        item.day || "",
+        annual ? "month" : "day",
+        item.date,
         formatAmount(item.revenue || 0),
         formatAmount(item.expenses || 0),
+        rate,
+        formatAmount(item.tax),
         formatAmount(item.profit || 0),
         "",
         String(Number(item.taskCount || 0)),
@@ -5530,32 +5577,52 @@
     });
 
     downloadCsv(
-      "financial-report.csv",
-      ["Section", "Key", "Revenue", "Expenses", "Profit", "Margin", "Tasks", "Activities", "Expense items"],
+      `financial-report-${period.mode}-${period.start}_${period.end}.csv`,
+      ["Section", "Key", "Revenue", "Expenses", "Tax rate", "Estimated tax", "After-tax profit", "After-tax margin", "Tasks", "Activities", "Expense items"],
       rows
     );
   }
 
   function wireFinanceControls() {
     const now = businessToday();
+    els.financeTaxForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (els.financeTaxSave.disabled || !els.financeTaxForm.reportValidity()) return;
+      const rate = els.financeTaxRate.valueAsNumber;
+      els.financeTaxSave.disabled = true;
+      els.financeTaxRate.disabled = true;
+      try {
+        const { data, error } = await CN.sb.from("tenant_settings").upsert({
+          tenant_id: tenantId,
+          profit_tax_rate: rate,
+          updated_at: new Date().toISOString()
+        }, { onConflict: "tenant_id" }).select("profit_tax_rate").single();
+        if (error) throw error;
+        state.finance.taxRate = Number(data.profit_tax_rate);
+        els.financeTaxRate.value = String(state.finance.taxRate);
+        renderFinanceReport();
+        toast(window.CN_ADMIN_I18N.t("finance.rate_saved", "Tax rate saved."), "ok");
+      } catch (e) {
+        toast(e.message || String(e), "error");
+      } finally {
+        els.financeTaxRate.disabled = false;
+        els.financeTaxSave.disabled = false;
+      }
+    });
     if (els.financeMonth && !els.financeMonth.value) {
       els.financeMonth.value = toMonthInputValue(now);
     }
     if (els.financeProperty) {
       populateFinancePropertySelect(state.finance.propertyId || "");
     }
-    if (els.financeMonth) {
-      els.financeMonth.addEventListener("change", () => {
-        refreshFinanceReport().catch((e) => toast(e.message || String(e), "error"));
-      });
-    }
-    if (els.financeProperty) {
-      els.financeProperty.addEventListener("change", () => {
+    for (const control of [els.financePeriod, els.financeMonth, els.financeProperty]) {
+      control.addEventListener("change", () => {
         refreshFinanceReport().catch((e) => toast(e.message || String(e), "error"));
       });
     }
     if (els.financeResetFilters) {
       els.financeResetFilters.addEventListener("click", () => {
+        els.financePeriod.value = "month";
         if (els.financeMonth) els.financeMonth.value = TIME.monthKey(new Date());
         if (els.financeProperty) els.financeProperty.value = "";
         refreshFinanceReport().catch((e) => toast(e.message || String(e), "error"));
