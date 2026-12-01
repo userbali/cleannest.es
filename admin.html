@@ -7,7 +7,7 @@
 <title>Clean-Nest • Admin</title>
 <meta content="Clean-Nest customer portal" name="description"/>
 <link href="pics/logo.png" rel="icon" type="image/png"/>
-<link href="style.css?v=20261001-invoice-scroll" rel="stylesheet"/>
+<link href="style.css?v=finance-report-layout" rel="stylesheet"/>
 </head>
 <body class="portal-page">
 <header class="header">
@@ -325,8 +325,9 @@
 <h3 style="margin:0;">Financial report</h3>
 <p class="section-sub" style="margin:6px 0 0;">Revenue, expenses and profit by period and property.</p>
 </div>
-<div class="timeline-head-controls">
-<div class="timeline-head-group">
+</div>
+<div class="finance-toolbar">
+<div class="finance-filters">
 <select aria-label="Reporting period" class="input" id="financePeriod">
 <option value="month">Monthly</option>
 <option value="ytd">Year to date</option>
@@ -336,17 +337,18 @@
 <select aria-label="Property" class="input" id="financeProperty">
 <option value="">All properties</option>
 </select>
+<div class="finance-filter-actions">
 <button class="btn" id="financeResetFilters" type="button">Reset</button>
 <button class="btn" id="financeExportCsv" type="button" disabled>CSV</button>
 </div>
-<form id="financeTaxForm" class="timeline-head-group">
+</div>
+<form id="financeTaxForm" class="finance-tax-controls">
 <label for="financeTaxRate">Profit tax rate (%)</label>
-<input class="input" id="financeTaxRate" type="number" inputmode="decimal" min="0" max="100" step="0.01" required disabled style="width:7em;"/>
+<input class="input" id="financeTaxRate" type="number" inputmode="decimal" min="0" max="100" step="0.01" required disabled/>
 <button class="btn" id="financeTaxSave" type="submit" disabled>Save rate</button>
 </form>
 </div>
-</div>
-<p class="small-note">Estimated tax is based on positive profit after expenses for the selected period and properties.</p>
+<p class="small-note finance-tax-hint">Estimated tax is based on positive profit after expenses for the selected period and properties.</p>
 <div id="financeResults" hidden>
 <div class="finance-kpis" id="financeKpis">
 <div class="card finance-kpi">

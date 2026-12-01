@@ -3645,6 +3645,68 @@ html[data-theme="canary"] body:not(.portal-page) footer{
   overflow: hidden;
 }
 
+.finance-toolbar,
+.finance-filter-actions{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.finance-toolbar{
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+
+.finance-filters,
+.finance-tax-controls{
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.finance-filters{
+  width: min(100%, 51rem);
+  grid-template-columns: minmax(0, 10rem) minmax(0, 13rem) minmax(0, 18rem) max-content;
+}
+
+.finance-tax-controls{
+  grid-template-columns: auto 5.5rem max-content;
+  margin: 0;
+}
+
+.finance-toolbar .input{
+  min-width: 0;
+}
+
+.finance-toolbar .btn{
+  white-space: nowrap;
+}
+
+#financeYearRange{
+  margin: 0;
+}
+
+.finance-tax-hint{
+  margin: 10px 0 16px;
+}
+
+@media (max-width: 720px){
+  .finance-filters{
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #financeProperty{
+    grid-column: 1 / -1;
+  }
+  .finance-filter-actions{
+    grid-column: 1 / -1;
+  }
+  .finance-tax-controls{
+    grid-template-columns: minmax(0, auto) 4.5rem max-content;
+  }
+}
+
 .finance-kpis{
   display:grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
