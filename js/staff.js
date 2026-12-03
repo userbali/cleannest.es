@@ -280,18 +280,6 @@
     });
   }
 
-  async function loadPropertyChecklistItems(propertyId) {
-    const { data, error } = await CN.sb
-      .from("property_checklist_items")
-      .select("id, label, sort_order, is_active")
-      .eq("property_id", propertyId)
-      .eq("tenant_id", tenantId)
-      .order("sort_order", { ascending: true })
-      .order("created_at", { ascending: true });
-    if (error) throw error;
-    return (data || []).filter((row) => row.is_active);
-  }
-
   async function loadTaskChecklistItems(taskId) {
     const { data, error } = await CN.sb
       .from("task_checklist_items")
@@ -301,28 +289,6 @@
       .order("created_at", { ascending: true });
     if (error) throw error;
     return data || [];
-  }
-
-  async function ensureTaskChecklist(taskId, propertyId) {
-    const { data, error } = await CN.sb
-      .from("task_checklist_items")
-      .select("id")
-      .eq("task_id", taskId)
-      .limit(1);
-    if (error) throw error;
-    if (data && data.length) return;
-
-    const templates = await loadPropertyChecklistItems(propertyId);
-    if (!templates.length) return;
-
-    const rows = templates.map((item, index) => ({
-      tenant_id: tenantId,
-      task_id: taskId,
-      label: item.label,
-      sort_order: Number.isFinite(item.sort_order) ? item.sort_order : index
-    }));
-    const { error: insertError } = await CN.sb.from("task_checklist_items").insert(rows);
-    if (insertError) throw insertError;
   }
 
   async function updateTaskChecklistItem(itemId, done) {
@@ -742,7 +708,7 @@
       ].filter(Boolean).join(" | ");
     }
 
-    await ensureTaskChecklist(task.id, task.property_id);
+    await CN.ensureCleaningChecklist(task.id);
     const checklistItems = await loadTaskChecklistItems(task.id);
     const checklistStats = renderTaskChecklist(detail.checklist, checklistItems, async (item, done, labelEl, inputEl) => {
       try {
@@ -810,9 +776,8 @@
 
   async function loadTasks(startDate, endDate) {
     const { data, error } = await CN.sb
-      .from("tasks")
+      .rpc("my_cleaning_tasks")
       .select("id, day_date, status, duration_minutes, start_at, end_at, notes, property_id, label_id, property:properties(address), label:task_labels(name)")
-      .eq("assigned_user_id", profile.id)
       .gte("day_date", toDateInputValue(startDate))
       .lte("day_date", toDateInputValue(endDate))
       .order("day_date", { ascending: true });

@@ -293,6 +293,14 @@
   }
 
   window.CN = {
+    async ensureCleaningChecklist(taskId) {
+      const { error } = await sb().rpc("ensure_cleaning_checklist", { p_task_id: taskId });
+      if (error) throw error;
+    },
+    cleaningStaffIds(task) {
+      const additional = (task.task_additional_staff || []).map((row) => row.staff_user_id);
+      return [...new Set([task.assigned_user_id, ...additional].filter(Boolean))];
+    },
     // expose a getter so other modules always get the initialized client
     get sb() { return sb(); },
     getSession,

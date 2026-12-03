@@ -173,7 +173,7 @@
 
       const meta = document.createElement("div");
       meta.className = "small-note";
-      const staffName = task.assigned_user_id ? (staffMap.get(task.assigned_user_id) || "Staff") : "Unassigned";
+      const staffName = CN.cleaningStaffIds(task).map((id) => staffMap.get(id) || "Staff").join(", ") || "Unassigned";
       const parts = [];
       const plannedLabel = fmtTimeRange(task.start_at, task.end_at, task.duration_minutes);
       const actualLabel = fmtActualRange(task.started_at, task.completed_at);
@@ -229,23 +229,20 @@
   }
 
   async function loadTasks(propertyId) {
-    let query = CN.sb
-      .from("tasks")
-      .select("id, day_date, status, duration_minutes, start_at, end_at, started_at, completed_at, notes, assigned_user_id, label:task_labels(name)")
+    const source = profile.role === "staff" ? CN.sb.rpc("my_cleaning_tasks") : CN.sb.from("tasks");
+    const query = source
+      .select("id, day_date, status, duration_minutes, start_at, end_at, started_at, completed_at, notes, assigned_user_id, task_additional_staff(staff_user_id), label:task_labels(name)")
       .eq("property_id", propertyId)
       .eq("status", "done")
       .order("day_date", { ascending: false })
       .order("start_at", { ascending: false });
-    if (profile && profile.role === "staff") {
-      query = query.eq("assigned_user_id", profile.id);
-    }
     const { data, error } = await query;
     if (error) throw error;
     return data || [];
   }
 
   async function loadStaffMap(tasks) {
-    const ids = Array.from(new Set((tasks || []).map((t) => t.assigned_user_id).filter(Boolean)));
+    const ids = Array.from(new Set((tasks || []).flatMap(CN.cleaningStaffIds)));
     const map = new Map();
     if (!ids.length) return map;
     if (!profile || profile.role !== "admin") {

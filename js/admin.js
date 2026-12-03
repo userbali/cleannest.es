@@ -26,6 +26,7 @@
     const state = {
     clients: [],
     staff: [],
+    cleaners: [],
     properties: [],
     billingContacts: [],
     propertyStaff: [],
@@ -159,6 +160,7 @@
     timelineAddSearch: $("timelineAddSearch"),
     timelineAddActivityType: $("timelineAddActivityType"),
     timelineAddStaff: $("timelineAddStaff"),
+    timelineCleaningTeam: $("timelineCleaningTeam"),
     timelineAddTime: $("timelineAddTime"),
     timelineAddDuration: $("timelineAddDuration"),
     timelineAddTbd: $("timelineAddTbd"),
@@ -921,28 +923,6 @@
     return data || [];
   }
 
-  async function ensureTaskChecklist(taskId, propertyId) {
-    const { data, error } = await CN.sb
-      .from("task_checklist_items")
-      .select("id")
-      .eq("task_id", taskId)
-      .limit(1);
-    if (error) throw error;
-    if (data && data.length) return;
-
-    const templates = await loadPropertyChecklistItems(propertyId);
-    if (!templates.length) return;
-
-    const rows = templates.map((item, index) => ({
-      tenant_id: tenantId,
-      task_id: taskId,
-      label: item.label,
-      sort_order: Number.isFinite(item.sort_order) ? item.sort_order : index
-    }));
-    const { error: insertError } = await CN.sb.from("task_checklist_items").insert(rows);
-    if (insertError) throw insertError;
-  }
-
   async function updateTaskChecklistItem(itemId, done) {
     const { error } = await CN.sb
       .from("task_checklist_items")
@@ -954,7 +934,7 @@
   async function loadTaskDetail(taskId) {
     const { data, error } = await CN.sb
       .from("tasks")
-      .select("id, day_date, status, duration_minutes, start_at, end_at, completed_at, notes, checklist_note, price, add_ons, invoice_id, completion_email_sent_at, assigned_user_id, property_id, label_id, property:properties(address)")
+      .select("id, day_date, status, duration_minutes, start_at, end_at, completed_at, notes, checklist_note, price, add_ons, invoice_id, completion_email_sent_at, assigned_user_id, task_additional_staff(staff_user_id), property_id, label_id, property:properties(address)")
       .eq("id", taskId)
       .single();
     if (error) throw error;
@@ -1235,6 +1215,7 @@
             <div>
               <strong id="taskDetailTitle">Task</strong>
               <div class="small-note" id="taskDetailMeta"></div>
+              <div id="taskDetailTeam"></div>
             </div>
             <button class="btn" data-action="task-detail-close" type="button">Close</button>
           </div>
@@ -1776,15 +1757,19 @@
     if (detail.title) {
       detail.title.textContent = `${label ? label.name : "Task"} • ${prop ? prop.address : "Property"}`;
     }
-    if (detail.meta) {
+    function renderMeta() {
       detail.meta.textContent = [
         task.day_date,
         fmtTimeRange(task.start_at, task.end_at, task.duration_minutes),
-        task.assigned_user_id ? getStaffName(task.assigned_user_id) : "Unassigned"
+        cleaningTeamName(task)
       ].filter(Boolean).join(" | ");
     }
+    renderMeta();
+    $("taskDetailTeam").replaceChildren(teamEditor(task, () => {
+      if (detail.currentTask === task) renderMeta();
+    }));
 
-    await ensureTaskChecklist(task.id, task.property_id);
+    await CN.ensureCleaningChecklist(task.id);
       const checklistItems = await loadTaskChecklistItems(task.id);
       const setupItems = checklistItems.filter((item) => isSetupLabel(item.label));
       const normalItems = checklistItems.filter((item) => !isSetupLabel(item.label));
@@ -1879,7 +1864,7 @@
 
   async function canCompleteTask(task) {
     if (!task) return { ok: false, reason: "Task not found." };
-    await ensureTaskChecklist(task.id, task.property_id);
+    await CN.ensureCleaningChecklist(task.id);
     const checklist = await loadTaskChecklistItems(task.id);
     const remaining = checklist.filter((item) => !item.done).length;
     const workMedia = await loadMediaLinks({ taskId: task.id });
@@ -1906,7 +1891,18 @@
       const confirmed = window.confirm(message);
       if (!confirmed) return false;
     }
-    await updateTask(task.id, { status: "done", completed_at: new Date().toISOString() });
+    const { data: completed, error } = await CN.sb.from("tasks")
+      .update({ status: "done", completed_at: new Date().toISOString() })
+      .eq("id", task.id)
+      .not("status", "in", "(done,canceled)")
+      .select("id")
+      .maybeSingle();
+    if (error) throw error;
+    if (!completed) {
+      await refreshTaskViews();
+      if (taskDetail.modal && !taskDetail.modal.hidden) await openTaskDetail(task.id);
+      return false;
+    }
     toast("Task completed.", "ok");
     await refreshTaskViews();
     if (taskDetail.modal && !taskDetail.modal.hasAttribute("hidden")) {
@@ -2020,8 +2016,78 @@
   }
 
   function getStaffName(id) {
-    const staff = state.staff.find((s) => s.id === id);
-    return staff ? staff.name || "Staff" : "Unassigned";
+    const staff = state.cleaners.find((s) => s.id === id);
+    return staff ? staff.name || staff.email || "Staff" : "Staff";
+  }
+
+  function cleaningTeamName(task) {
+    return CN.cleaningStaffIds(task).map(getStaffName).join(", ") || "Unassigned";
+  }
+
+  function cleaningTeamPicker(selected = []) {
+    const field = document.createElement("fieldset");
+    field.className = "cleaning-team";
+    const legend = document.createElement("legend");
+    legend.textContent = "Cleaning team";
+    field.appendChild(legend);
+    const list = document.createElement("div");
+    list.className = "cleaning-team__list";
+    for (const person of state.cleaners) {
+      if (!person.is_active && !selected.includes(person.id)) continue;
+      const label = document.createElement("label");
+      label.className = "chip-check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = person.id;
+      input.checked = selected.includes(person.id);
+      const name = document.createElement("span");
+      name.textContent = person.name || person.email || "Staff";
+      label.append(input, name);
+      list.appendChild(label);
+    }
+    field.appendChild(list);
+    return field;
+  }
+
+  function checkedTeam(container, primary) {
+    const ids = Array.from(container.querySelectorAll("input:checked"), (input) => input.value);
+    return ids.includes(primary) ? [primary, ...ids.filter((id) => id !== primary)] : ids;
+  }
+
+  function teamEditor(task, onSaved) {
+    const editor = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Edit team";
+    let field;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn";
+    save.textContent = "Save";
+    save.addEventListener("click", async () => {
+      const ids = checkedTeam(field, task.assigned_user_id);
+      field.disabled = save.disabled = true;
+      try {
+        const { error } = await CN.sb.rpc("set_cleaning_team", { p_task_id: task.id, p_staff_ids: ids });
+        if (error) throw error;
+        task.assigned_user_id = ids[0] || null;
+        task.task_additional_staff = ids.slice(1).map((id) => ({ staff_user_id: id }));
+        editor.open = false;
+        onSaved();
+        toast("Team saved.", "ok");
+        await refreshTaskViews();
+      } catch (e) {
+        toast(e.message || String(e), "error");
+      } finally {
+        field.disabled = save.disabled = false;
+      }
+    });
+    editor.appendChild(summary);
+    editor.addEventListener("toggle", () => {
+      if (!editor.open || field) return;
+      field = cleaningTeamPicker(CN.cleaningStaffIds(task));
+      editor.append(field, save);
+    });
+    return editor;
   }
 
   function getPropertyById(id) {
@@ -2081,6 +2147,7 @@
     const list = data || [];
     state.clients = list.filter((p) => p.role === "client");
     state.staff = list.filter((p) => p.role === "staff");
+    state.cleaners = list.filter((p) => p.role === "staff" || p.role === "admin");
   }
 
   async function loadBillingContacts() {
@@ -3419,8 +3486,15 @@
     }
 
     if (els.timelineAddSave) {
-      els.timelineAddSave.addEventListener("click", () => {
-        saveTimelineBooking().catch((e) => toast(e.message || String(e), "error"));
+      els.timelineAddSave.addEventListener("click", async () => {
+        els.timelineAddSave.disabled = true;
+        try {
+          await saveTimelineBooking();
+        } catch (e) {
+          toast(e.message || String(e), "error");
+        } finally {
+          updateTimelineAddMode();
+        }
       });
     }
   }
@@ -3583,7 +3657,7 @@
   async function loadTimelineTasks(startDate, endDate) {
     const { data, error } = await CN.sb
       .from("tasks")
-      .select("id, day_date, status, duration_minutes, start_at, end_at, completed_at, invoice_id, notes, assigned_user_id, property_id, label_id, property:properties(address)")
+      .select("id, day_date, status, duration_minutes, start_at, end_at, completed_at, invoice_id, notes, assigned_user_id, task_additional_staff(staff_user_id), property_id, label_id, property:properties(address)")
       .eq("tenant_id", tenantId)
       .gte("day_date", toDateInputValue(startDate))
       .lte("day_date", toDateInputValue(endDate))
@@ -4196,7 +4270,7 @@
             const meta = document.createElement("div");
             meta.className = "timeline-booking__meta";
             const label = getLabelById(task.label_id);
-            const staffName = task.assigned_user_id ? getStaffName(task.assigned_user_id) : "Unassigned";
+            const staffName = cleaningTeamName(task);
             appendTimelineMetaPart(meta, label ? label.name : "Task");
             appendTimelineMetaPart(meta, staffName);
             appendTimelineMetaPart(meta, taskNotes, "timeline-booking__note");
@@ -4503,7 +4577,9 @@
     const activityTypeId = isPlaceholder ? "" : selectedActivity;
     const isActivity = Boolean(activityTypeId);
     if (els.timelineAddSave) els.timelineAddSave.disabled = isPlaceholder;
+    els.timelineCleaningTeam.hidden = isActivity || isPlaceholder;
     if (els.timelineAddStaff) {
+      els.timelineAddStaff.hidden = !isActivity;
       if (!state.timeline.staffTouched) {
         els.timelineAddStaff.value = isActivity ? userId : "";
       }
@@ -4544,6 +4620,7 @@
     populateTimelineOwnerSelect();
     populateTimelineActivityTypeSelect();
     populateTimelineStaffSelect();
+    els.timelineCleaningTeam.replaceChildren(cleaningTeamPicker());
     if (preselectedPropertyId && els.timelineAddProperty) {
       const prop = getPropertyById(preselectedPropertyId);
       if (prop && els.timelineAddOwner) {
@@ -4668,8 +4745,6 @@
       created_by_user_id: userId,
       notes: notes || null
     };
-    const staffId = els.timelineAddStaff ? els.timelineAddStaff.value : "";
-    if (staffId) payload.assigned_user_id = staffId;
     const prop = getPropertyById(propertyId);
     const propPrice = parseAmount(prop && prop.price);
     if (Number.isFinite(propPrice)) {
@@ -4682,16 +4757,11 @@
         payload.end_at = TIME.addWallMinutesIso(toDateInputValue(day), time, duration);
       }
     }
-    const { data, error } = await CN.sb.from("tasks").insert(payload).select("id, property_id").single();
+    const { error } = await CN.sb.rpc("create_team_cleaning", {
+      p_booking: payload,
+      p_staff_ids: checkedTeam(els.timelineCleaningTeam)
+    });
     if (error) throw error;
-    if (data) {
-      try {
-        await ensureTaskChecklist(data.id, data.property_id);
-      } catch (checklistError) {
-        console.error("Checklist template apply failed:", checklistError);
-        toast("Booking created, but checklist template could not be applied.", "error");
-      }
-    }
     syncMonthFiltersToDate(day);
     toast("Booking created.", "ok");
     closeTimelineAddModal();
@@ -4719,7 +4789,7 @@
   function populateScheduleStaffOptions() {
     if (!els.scheduleStaff) return;
     els.scheduleStaff.innerHTML = '<option value="">Staff: All</option>';
-    state.staff.forEach((staff) => {
+    state.cleaners.forEach((staff) => {
       const opt = document.createElement("option");
       opt.value = staff.id;
       opt.textContent = staff.name || staff.email || "Staff";
@@ -6556,11 +6626,6 @@
     if (error) throw error;
   }
 
-  async function assignTask(id, staffId) {
-    const patch = { assigned_user_id: staffId || null };
-    await updateTask(id, patch);
-  }
-
   async function loadScheduleTasks(startDate, endDate) {
     return loadTimelineTasks(startDate, endDate);
   }
@@ -6585,10 +6650,10 @@
     }
 
     if (els.scheduleStaff && els.scheduleStaff.value) {
-      filtered = filtered.filter((t) => t.assigned_user_id === els.scheduleStaff.value);
+      filtered = filtered.filter((t) => CN.cleaningStaffIds(t).includes(els.scheduleStaff.value));
     }
     if (els.scheduleUnassignedOnly && els.scheduleUnassignedOnly.checked) {
-      filtered = filtered.filter((t) => !t.assigned_user_id);
+      filtered = filtered.filter((t) => CN.cleaningStaffIds(t).length === 0);
     }
 
     state.schedule.tasks = filtered;
@@ -6634,25 +6699,9 @@
       propCell.innerHTML = `<strong>${propAddr}</strong><div class="small-muted">${label ? label.name : ""}</div>`;
 
       const staffCell = document.createElement("td");
-      const staffSelect = document.createElement("select");
-      staffSelect.className = "input";
-      const optNone = document.createElement("option");
-      optNone.value = "";
-      optNone.textContent = "Unassigned";
-      staffSelect.appendChild(optNone);
-      state.staff.forEach((staff) => {
-        const opt = document.createElement("option");
-        opt.value = staff.id;
-        opt.textContent = staff.name || staff.email || "Staff";
-        staffSelect.appendChild(opt);
-      });
-      staffSelect.value = task.assigned_user_id || "";
-      staffSelect.addEventListener("change", () => {
-        assignTask(task.id, staffSelect.value)
-          .then(refreshTaskViews)
-          .catch((e) => toast(e.message || String(e), "error"));
-      });
-      staffCell.appendChild(staffSelect);
+      const names = document.createElement("div");
+      names.textContent = cleaningTeamName(task);
+      staffCell.append(names, teamEditor(task, () => { names.textContent = cleaningTeamName(task); }));
 
       const statusCell = document.createElement("td");
       const badge = statusBadge(task.status);
@@ -6699,7 +6748,7 @@
         fmtTimeRange(task.start_at, task.end_at, task.duration_minutes),
         prop ? prop.address : "",
         label ? label.name : "",
-        task.assigned_user_id ? getStaffName(task.assigned_user_id) : "Unassigned",
+        cleaningTeamName(task),
         task.status
       ];
     });
