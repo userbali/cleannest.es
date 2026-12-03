@@ -32,6 +32,7 @@
     rangeDays: 1,
     items: []
   };
+  let timelineRequest;
 
   const taskDetail = {
     modal: null,
@@ -774,27 +775,34 @@
     URL.revokeObjectURL(url);
   }
 
-  async function loadTasks(startDate, endDate) {
-    const { data, error } = await CN.sb
-      .rpc("my_cleaning_tasks")
-      .select("id, day_date, status, duration_minutes, start_at, end_at, notes, property_id, label_id, property:properties(address), label:task_labels(name)")
-      .gte("day_date", toDateInputValue(startDate))
-      .lte("day_date", toDateInputValue(endDate))
-      .order("day_date", { ascending: true });
-    if (error) throw error;
-    return data || [];
+  function assignedTasksQuery() {
+    return CN.sb.rpc("my_cleaning_tasks", {}, { count: "exact" })
+      .select("id, day_date, status, duration_minutes, start_at, end_at, notes, property_id, label_id, property:properties(address), label:task_labels(name)");
   }
 
-  async function loadActivities(startDate, endDate) {
-    const { data, error } = await CN.sb
-      .from("activities")
-      .select("id, day_date, status, duration_minutes, start_at, notes, type_name_snapshot, property:properties(address)")
-      .eq("assigned_user_id", profile.id)
-      .gte("day_date", toDateInputValue(startDate))
-      .lte("day_date", toDateInputValue(endDate))
-      .order("day_date", { ascending: true });
-    if (error) throw error;
-    return data || [];
+  function assignedActivitiesQuery() {
+    return CN.sb.from("activities")
+      .select("id, day_date, status, duration_minutes, start_at, notes, type_name_snapshot, property:properties(address)", { count: "exact" })
+      .eq("assigned_user_id", profile.id);
+  }
+
+  async function loadTimelineRows(makeQuery, startDay, endDay, signal) {
+    const rows = [];
+    const pageSize = 500;
+    let lastId;
+    while (!signal.aborted) {
+      let query = makeQuery().gte("day_date", startDay);
+      if (endDay) query = query.lte("day_date", endDay);
+      if (lastId) query = query.gt("id", lastId);
+      const { data, count, error } = await query.order("id").limit(pageSize).abortSignal(signal);
+      if (error) throw error;
+      if (!data.length) break;
+      rows.push(...data);
+      // The count covers the remaining IDs, even if the server caps this page.
+      if (count != null && data.length >= count) break;
+      lastId = data[data.length - 1].id;
+    }
+    return rows;
   }
 
   function normalizeItems(tasks, activities) {
@@ -935,16 +943,26 @@
   }
 
   async function refresh() {
+    timelineRequest?.abort();
+    timelineRequest = new AbortController();
+    const { signal } = timelineRequest;
     const startDate = TIME.calendarDate(new Date());
-    const endDate = addDays(startDate, state.rangeDays - 1);
+    const startDay = toDateInputValue(startDate);
+    const endDay = state.rangeDays === null ? null : toDateInputValue(addDays(startDate, state.rangeDays - 1));
+    if (exportBtn) exportBtn.disabled = true;
+    listEl.textContent = "Loading timeline…";
     try {
       const [tasks, activities] = await Promise.all([
-        loadTasks(startDate, endDate),
-        loadActivities(startDate, endDate)
+        loadTimelineRows(assignedTasksQuery, startDay, endDay, signal),
+        loadTimelineRows(assignedActivitiesQuery, startDay, endDay, signal)
       ]);
+      if (signal.aborted) return;
       state.items = normalizeItems(tasks, activities);
       render(state.items);
+      if (exportBtn) exportBtn.disabled = false;
     } catch (e) {
+      if (signal.aborted) return;
+      listEl.textContent = "Unable to load your timeline.";
       toast(e.message || String(e), "error");
     }
   }
@@ -952,10 +970,11 @@
   if (rangeToggle) {
     rangeToggle.querySelectorAll("[data-range]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const range = Number(btn.getAttribute("data-range"));
-        state.rangeDays = range;
+        const range = btn.dataset.range;
+        state.rangeDays = range === "all" ? null : Number(range);
         rangeToggle.querySelectorAll("[data-range]").forEach((el) => {
-          el.classList.toggle("is-active", el.getAttribute("data-range") === String(range));
+          el.classList.toggle("is-active", el === btn);
+          el.setAttribute("aria-pressed", String(el === btn));
         });
         refresh();
       });
