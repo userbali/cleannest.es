@@ -44,8 +44,6 @@
     checklistNoteSaveBtn: null,
     refGallery: null,
     workGallery: null,
-    workUploadBtn: null,
-    workInput: null,
     startBtn: null,
     doneBtn: null,
     currentTask: null
@@ -478,6 +476,16 @@
           </div>
           <div class="form" style="margin-top:10px;">
             <div class="card">
+              <h3 style="margin:0;">Work photos</h3>
+              <div class="row" style="flex-wrap:wrap; gap:8px; margin-top:8px;">
+                <button class="btn btn-ref" id="taskTakePhoto" type="button">Take photo</button>
+                <button class="btn" id="taskWorkUpload" type="button">Upload from gallery</button>
+              </div>
+              <input id="taskCameraInput" type="file" accept="image/*" capture="environment" hidden>
+              <input id="taskGalleryInput" type="file" accept="image/*" multiple hidden>
+              <div id="taskWorkGallery"></div>
+            </div>
+            <div class="card">
               <div class="row" style="justify-content:space-between; align-items:center;">
                 <h3 style="margin:0;">Checklist</h3>
                 <span class="small-note" id="taskChecklistHint"></span>
@@ -498,14 +506,6 @@
               </div>
               <div id="taskRefGallery"></div>
             </div>
-            <div class="card">
-              <div class="row" style="justify-content:space-between; align-items:center;">
-                <h3 style="margin:0;">Work photos</h3>
-                <button class="btn btn-ref" id="taskWorkUpload" type="button">Upload work photo</button>
-              </div>
-              <div class="small-note" style="margin-top:6px;">Upload work photos from the job.</div>
-              <div id="taskWorkGallery"></div>
-            </div>
             <div class="row" style="justify-content:flex-end; gap:8px; margin-top:12px;">
               <button class="btn" id="taskStartBtn" type="button">Start</button>
               <button class="btn" id="taskDoneBtn" type="button">Done</button>
@@ -525,16 +525,8 @@
     taskDetail.checklistNoteSaveBtn = modal.querySelector("#taskChecklistNoteSave");
     taskDetail.refGallery = modal.querySelector("#taskRefGallery");
     taskDetail.workGallery = modal.querySelector("#taskWorkGallery");
-    taskDetail.workUploadBtn = modal.querySelector("#taskWorkUpload");
     taskDetail.startBtn = modal.querySelector("#taskStartBtn");
     taskDetail.doneBtn = modal.querySelector("#taskDoneBtn");
-
-    taskDetail.workInput = document.createElement("input");
-    taskDetail.workInput.type = "file";
-    taskDetail.workInput.accept = "image/*";
-    taskDetail.workInput.multiple = true;
-    taskDetail.workInput.className = "file-hidden";
-    modal.appendChild(taskDetail.workInput);
 
     modal.addEventListener("click", (ev) => {
       if (ev.target && ev.target.dataset && ev.target.dataset.action === "task-detail-close") {
@@ -542,15 +534,15 @@
       }
     });
 
-    if (taskDetail.workUploadBtn) {
-      taskDetail.workUploadBtn.addEventListener("click", () => {
-        if (taskDetail.workInput) taskDetail.workInput.click();
-      });
-    }
-    if (taskDetail.workInput) {
-      taskDetail.workInput.addEventListener("change", () => {
-        const files = Array.from(taskDetail.workInput.files || []);
-        taskDetail.workInput.value = "";
+    for (const [buttonId, inputId] of [
+      ["#taskTakePhoto", "#taskCameraInput"],
+      ["#taskWorkUpload", "#taskGalleryInput"]
+    ]) {
+      const input = modal.querySelector(inputId);
+      modal.querySelector(buttonId).addEventListener("click", () => input.click());
+      input.addEventListener("change", () => {
+        const files = Array.from(input.files);
+        input.value = "";
         if (!files.length) return;
         handleWorkUpload(files).catch((e) => toast(e.message || String(e), "error"));
       });
@@ -744,6 +736,7 @@
 
     updateTaskDetailActions(task);
     detail.modal.removeAttribute("hidden");
+    detail.modal.querySelector(".cn-modal__panel").scrollTop = 0;
   }
 
   function statusBadge(status) {
