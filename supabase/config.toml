@@ -1,0 +1,5 @@
+project_id = "cleannest"
+
+[functions.notify-cleaning-admins]
+# The scheduled database job authenticates with its own random Vault token.
+verify_jwt = false

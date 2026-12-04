@@ -935,6 +935,7 @@
     const { data, error } = await CN.sb
       .from("tasks")
       .select("id, day_date, status, duration_minutes, start_at, end_at, completed_at, notes, checklist_note, price, add_ons, invoice_id, completion_email_sent_at, assigned_user_id, task_additional_staff(staff_user_id), property_id, label_id, property:properties(address)")
+      .eq("tenant_id", tenantId)
       .eq("id", taskId)
       .single();
     if (error) throw error;
@@ -7670,6 +7671,17 @@
     }
     applyModuleVisibility();
 
+    const linkedTask = new URLSearchParams(window.location.search).get("task");
+    if (linkedTask) {
+      try {
+        if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(linkedTask)) throw new Error("Invalid task ID");
+        await openTaskDetail(linkedTask);
+      } catch {
+        const fallback = "Unable to open this cleaning. Check that you are signed in with the right admin account.";
+        toast(window.CN_ADMIN_I18N?.t("task.link_unavailable", fallback) || fallback, "error");
+      }
+    }
+
     await refreshTimeline().catch(() => {});
     await refreshPlannerTimeline().catch(() => {});
     await refreshSchedule().catch(() => {});
@@ -7677,7 +7689,7 @@
     await refreshExpenses().catch(() => {});
     await refreshFinanceReport().catch(() => {});
     await refreshActivities().catch(() => {});
-    if (mobileStartTimeline) {
+    if (mobileStartTimeline && !linkedTask) {
       scrollTimelineToDate(TIME.todayKey());
     }
 

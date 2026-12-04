@@ -154,6 +154,7 @@ async function sendCompletionEmail(
     method: "POST",
     headers: {
       Authorization: `Bearer ${resendKey}`,
+      "Idempotency-Key": `customer-completion/${taskId}`,
       "Content-Type": "application/json"
     },
     body: JSON.stringify(payload)
@@ -220,7 +221,7 @@ serve(async (req) => {
     if (profileError || !profile || !profile.is_active) {
       return jsonResponse({ error: "Profile not available." }, 403);
     }
-    if (!["admin", "staff"].includes(profile.role)) {
+    if (profile.role !== "admin" && !(invoiceOnly && profile.role === "staff")) {
       return jsonResponse({ error: "Forbidden." }, 403);
     }
 
@@ -342,7 +343,9 @@ serve(async (req) => {
         task.id,
         publicSiteUrl
       );
-      await supabase.from("tasks").update({ completion_email_sent_at: new Date().toISOString() }).eq("id", task.id);
+      const { error: sentAtError } = await supabase.from("tasks")
+        .update({ completion_email_sent_at: new Date().toISOString() }).eq("id", task.id);
+      if (sentAtError) return jsonResponse({ error: "Could not record email delivery. Please retry." }, 500);
       emailSent = true;
     } else {
       emailSkipped = true;

@@ -6,6 +6,7 @@
   const SUPPORTED = ["en", "hu"];
 
   const HU = {
+    "task.link_unavailable": "A takarítást nem sikerült megnyitni. Ellenőrizd, hogy a megfelelő adminfiókkal jelentkeztél-e be.",
     "meta.title": "Clean-Nest - Admin",
     "header.theme": "Tema",
     "header.system": "Rendszer",
