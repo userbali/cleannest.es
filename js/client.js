@@ -34,7 +34,8 @@
   const targetTaskId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(taskParam)
     ? taskParam
     : "";
-  let targetTaskRevealed = false;
+  const loadedViews = new Set();
+  let activeView;
 
   function toDateInputValue(date) {
     return TIME.dateKey(date);
@@ -219,6 +220,8 @@
       const shot = document.createElement("div");
       shot.className = "shot";
       const img = document.createElement("img");
+      img.loading = "lazy";
+      img.decoding = "async";
       img.src = item.signedUrl || "";
       img.alt = "Work photo";
       img.setAttribute("data-action", "open-photo");
@@ -262,6 +265,7 @@
     const { data, error } = await CN.sb
       .from("media_links")
       .select("id, task_id, tag, created_at, media:media(id, path, mime_type, created_at)")
+      .eq("tenant_id", profile.tenant_id)
       .in("task_id", ids)
       .neq("tag", "reference")
       .order("created_at", { ascending: false });
@@ -282,6 +286,7 @@
     const { data, error } = await CN.sb
       .from("task_checklist_items")
       .select("task_id, label, done, sort_order, created_at")
+      .eq("tenant_id", profile.tenant_id)
       .in("task_id", ids)
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: true });
@@ -293,11 +298,15 @@
     return map;
   }
 
+  const taskColumns = "id, property_id, day_date, status, duration_minutes, start_at, end_at, completed_at, notes, checklist_note, property:properties(id, address), label:task_labels(name)";
+
+  function clientTasks() {
+    return CN.sb.from("tasks").select(taskColumns).eq("tenant_id", profile.tenant_id);
+  }
+
   async function loadUpcoming() {
     const today = TIME.todayKey();
-    const { data, error } = await CN.sb
-      .from("tasks")
-      .select("id, property_id, day_date, status, duration_minutes, start_at, end_at, notes, checklist_note, property:properties(id, address), label:task_labels(name)")
+    const { data, error } = await clientTasks()
       .gte("day_date", today)
       .neq("status", "done")
       .neq("status", "canceled")
@@ -307,9 +316,7 @@
   }
 
   async function loadHistory() {
-    const { data, error } = await CN.sb
-      .from("tasks")
-      .select("id, property_id, day_date, status, duration_minutes, start_at, end_at, completed_at, notes, checklist_note, property:properties(id, address), label:task_labels(name)")
+    const { data, error } = await clientTasks()
       .eq("status", "done")
       .order("completed_at", { ascending: false, nullsFirst: false })
       .order("day_date", { ascending: false })
@@ -325,10 +332,47 @@
       container.innerHTML = `<div class="empty-state"><div class="empty-state__msg">${emptyMessage}</div></div>`;
       return;
     }
-    const photosByTask = options && options.photosByTask ? options.photosByTask : null;
-    const showPhotos = Boolean(options && options.showPhotos);
-    const checklistsByTask = options && options.checklistsByTask ? options.checklistsByTask : null;
-    const showChecklist = Boolean(options && options.showChecklist);
+    const cards = new Map();
+    function loadDetails(ids, kind) {
+      const photos = kind === "photos";
+      const request = photos ? loadTaskWorkPhotos(ids) : loadChecklists(ids);
+      request.then((rows) => {
+        for (const id of ids) {
+          const card = cards.get(id);
+          const items = rows.get(id) || [];
+          if (photos) {
+            card.photos.replaceChildren();
+            if (items.length) renderGallery(card.photos, items);
+          } else {
+            renderChecklistColumns(card.checklist, items, card.note);
+          }
+        }
+      }).catch(() => {
+        for (const id of ids) {
+          const section = cards.get(id)[kind];
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "btn";
+          retry.textContent = photos ? "Retry loading photos" : "Retry loading checklist";
+          retry.onclick = () => { retry.remove(); loadDetails([id], kind); };
+          section.appendChild(retry);
+        }
+      });
+    }
+
+    function loadCards(ids) {
+      for (let offset = 0; offset < ids.length; offset += 6) {
+        const batch = ids.slice(offset, offset + 6);
+        loadDetails(batch, "checklist");
+        loadDetails(batch, "photos");
+      }
+    }
+
+    const observer = window.IntersectionObserver && new IntersectionObserver((entries) => {
+      const visible = entries.filter((entry) => entry.isIntersecting);
+      visible.forEach((entry) => observer.unobserve(entry.target));
+      loadCards(visible.map((entry) => entry.target.dataset.clientTaskId));
+    }, { rootMargin: "160px 0px" });
     const list = document.createElement("div");
     list.className = "booking-list";
     tasks.forEach((task) => {
@@ -397,32 +441,21 @@
         card.appendChild(details);
       }
 
-      if (showChecklist && checklistsByTask) {
-        const checklistItems = checklistsByTask.get(task.id) || [];
-        const checklistNote = String(task.checklist_note || "").trim();
-        if (checklistItems.length || checklistNote) {
-          const checklistWrap = document.createElement("div");
-          renderChecklistColumns(checklistWrap, checklistItems, checklistNote);
-          card.appendChild(checklistWrap);
-        }
-      }
-
-      if (showPhotos && photosByTask) {
-        const photos = photosByTask.get(task.id) || [];
-        if (photos.length) {
-          const galleryWrap = document.createElement("div");
-          renderGallery(galleryWrap, photos);
-          card.appendChild(galleryWrap);
-        }
-      }
-
+      const checklist = document.createElement("div");
+      const photos = document.createElement("div");
+      if (task.checklist_note) renderChecklistColumns(checklist, [], task.checklist_note);
+      cards.set(task.id, { checklist, photos, note: task.checklist_note });
+      card.append(checklist, photos);
       list.appendChild(card);
+      if (observer) observer.observe(card);
     });
     container.appendChild(list);
+    if (!observer) loadCards([...cards.keys()]);
   }
 
-  function setClientView(view) {
+  async function setClientView(view, linkedTask) {
     const selectedView = view === "history" ? "history" : "upcoming";
+    activeView = selectedView;
     if (viewToggle) {
       viewToggle.querySelectorAll("[data-view]").forEach((el) => {
         el.classList.toggle("is-active", el.getAttribute("data-view") === selectedView);
@@ -432,39 +465,24 @@
       upcomingWrap.style.display = selectedView === "upcoming" ? "block" : "none";
       historyWrap.style.display = selectedView === "history" ? "block" : "none";
     }
-  }
-
-  function revealTargetTask() {
-    if (!targetTaskId || targetTaskRevealed) return;
-    const card = document.querySelector(`[data-client-task-id="${targetTaskId}"]`);
-    if (!card) return;
-    setClientView(card.closest("#clientHistory") ? "history" : "upcoming");
-    targetTaskRevealed = true;
-    requestAnimationFrame(() => {
-      card.scrollIntoView({ behavior: "smooth", block: "center" });
-      card.focus({ preventScroll: true });
-    });
-  }
-
-  async function refresh() {
+    if (loadedViews.has(selectedView)) return;
+    loadedViews.add(selectedView);
+    const past = selectedView === "history";
+    const container = past ? historyEl : upcomingEl;
+    container.textContent = "Loading cleanings…";
     try {
-      const [upcoming, history] = await Promise.all([loadUpcoming(), loadHistory()]);
-      const taskPhotoIds = new Set();
-      const checklistIds = new Set();
-      const allTasks = [...upcoming, ...history];
-      allTasks.forEach((task) => {
-        if (task && task.id) taskPhotoIds.add(task.id);
-        checklistIds.add(task.id);
-      });
-      const [photosByTask, checklistsByTask] = await Promise.all([
-        loadTaskWorkPhotos(Array.from(taskPhotoIds)),
-        loadChecklists(Array.from(checklistIds))
-      ]);
-      renderList(upcomingEl, upcoming, "No upcoming cleanings.", { photosByTask, showPhotos: true, checklistsByTask, showChecklist: true });
-      renderList(historyEl, history, "No history yet.", { photosByTask, showPhotos: true, checklistsByTask, showChecklist: true, useCompletedAt: true });
-      revealTargetTask();
+      const tasks = past ? await loadHistory() : await loadUpcoming();
+      if (linkedTask && !tasks.some((task) => task.id === linkedTask.id)) tasks.unshift(linkedTask);
+      renderList(container, tasks, past ? "No history yet." : "No upcoming cleanings.", { useCompletedAt: past });
+      if (linkedTask && activeView === selectedView) {
+        const card = container.querySelector(`[data-client-task-id="${targetTaskId}"]`);
+        card.scrollIntoView({ block: "start" });
+        card.focus({ preventScroll: true });
+      }
     } catch (e) {
-      toast(e.message || String(e), "error");
+      loadedViews.delete(selectedView);
+      container.textContent = "Unable to load cleanings. Select the tab to retry.";
+      if (activeView === selectedView) toast(e.message || String(e), "error");
     }
   }
 
@@ -477,5 +495,11 @@
     });
   }
 
-  refresh();
+  let linkedTask;
+  if (targetTaskId) {
+    const { data, error } = await clientTasks().eq("id", targetTaskId).maybeSingle();
+    if (data && (data.status === "done" || (data.status !== "canceled" && data.day_date >= TIME.todayKey()))) linkedTask = data;
+    if (error || !linkedTask) toast("This cleaning could not be opened.", "error");
+  }
+  if (!activeView) setClientView(linkedTask?.status === "done" ? "history" : "upcoming", linkedTask);
 })();

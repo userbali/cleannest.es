@@ -33,6 +33,8 @@
     items: []
   };
   let timelineRequest;
+  let detailVersion = 0;
+  const galleryLoads = new WeakMap();
 
   const taskDetail = {
     modal: null,
@@ -178,32 +180,21 @@
       .join("");
   }
 
-  async function getReferenceHashSet(propertyId, forceRefresh = false) {
-    const key = String(propertyId || "");
-    if (!key) return new Set();
-    if (!forceRefresh && referenceHashCache.has(key)) {
-      return referenceHashCache.get(key);
-    }
-    const referenceRaw = await loadMediaLinks({ propertyId: key, tag: "reference" });
-    if (!referenceRaw.length) {
-      const empty = new Set();
-      referenceHashCache.set(key, empty);
-      return empty;
-    }
-    const referenceItems = await attachSignedUrls(referenceRaw);
-    const hashes = new Set();
-    for (const item of referenceItems) {
-      const signedUrl = item && item.signedUrl ? String(item.signedUrl) : "";
-      if (!signedUrl) continue;
+  async function getReferenceHashSet(propertyId) {
+    const references = await loadMediaLinks({ propertyId, tag: "reference" });
+    const missing = references.filter((row) => row.media?.path && !referenceHashCache.has(row.media.path));
+    for (const item of await attachSignedUrls(missing)) {
+      if (!item.signedUrl) continue;
       try {
-        const res = await fetch(signedUrl, { cache: "no-store" });
-        if (!res.ok) continue;
-        const blob = await res.blob();
-        const hash = await blobSha256Hex(blob);
-        if (hash) hashes.add(hash);
+        const res = await fetch(item.signedUrl, { cache: "no-store" });
+        if (res.ok) referenceHashCache.set(item.media.path, await blobSha256Hex(await res.blob()));
       } catch {}
     }
-    referenceHashCache.set(key, hashes);
+    const hashes = new Set();
+    for (const item of references) {
+      const hash = referenceHashCache.get(item.media?.path);
+      if (hash) hashes.add(hash);
+    }
     return hashes;
   }
 
@@ -365,6 +356,8 @@
       const shot = document.createElement("div");
       shot.className = "shot";
       const img = document.createElement("img");
+      img.loading = "lazy";
+      img.decoding = "async";
       img.src = item.signedUrl || "";
       img.alt = item.tag === "reference" ? "Reference photo" : "Work photo";
       img.setAttribute("data-action", "open-photo");
@@ -453,6 +446,8 @@
   }
 
   function closeTaskDetailModal() {
+    detailVersion++;
+    taskDetail.currentTask = null;
     if (taskDetail.modal) taskDetail.modal.setAttribute("hidden", "");
   }
 
@@ -621,13 +616,17 @@
     }
   }
 
+  async function refreshAfterTaskChange(taskId) {
+    await Promise.all([
+      refresh(),
+      taskDetail.currentTask?.id === taskId ? openTaskDetail(taskId) : undefined
+    ]);
+  }
+
   async function startTask(item) {
     await staffStartTask(item.id);
     toast("Started.", "ok");
-    await refresh();
-    if (taskDetail.modal && !taskDetail.modal.hasAttribute("hidden")) {
-      await openTaskDetail(item.id);
-    }
+    await refreshAfterTaskChange(item.id);
   }
 
   async function completeTask(item) {
@@ -642,17 +641,15 @@
     }
     await staffCompleteTask(item.id);
     toast("Completed.", "ok");
-    await refresh();
-    if (taskDetail.modal && !taskDetail.modal.hasAttribute("hidden")) {
-      await openTaskDetail(item.id);
-    }
+    await refreshAfterTaskChange(item.id);
   }
 
   async function handleWorkUpload(files) {
     const task = taskDetail.currentTask;
     if (!task) return;
-    const referenceHashes = task.property_id ? await getReferenceHashSet(task.property_id, true) : new Set();
-    const usedWorkHashes = task.property_id ? await getUsedWorkSourceHashSet(task.property_id) : new Set();
+    const [referenceHashes, usedWorkHashes] = task.property_id ? await Promise.all([
+      getReferenceHashSet(task.property_id), getUsedWorkSourceHashSet(task.property_id)
+    ]) : [new Set(), new Set()];
     let skipped = 0;
     for (const file of files) {
       const sourceHash = await blobSha256Hex(file);
@@ -675,15 +672,37 @@
         ? "1 photo skipped: reused or reference image detected."
         : `${skipped} photos skipped: reused or reference images detected.`, "error");
     }
-    await openTaskDetail(task.id);
+    if (skipped < files.length && taskDetail.currentTask?.id === task.id) {
+      await loadDetailGallery(taskDetail.workGallery, { taskId: task.id }, detailVersion);
+    }
+  }
+
+  async function loadDetailGallery(container, filter, version) {
+    const request = {};
+    galleryLoads.set(container, request);
+    const current = () => version === detailVersion && galleryLoads.get(container) === request;
+    try {
+      const rows = await loadMediaLinks(filter);
+      if (!current()) return;
+      const items = await attachSignedUrls(rows);
+      if (current()) renderGallery(container, items);
+    } catch (e) {
+      if (current()) {
+        container.textContent = "Unable to load photos. Reopen details to retry.";
+        toast(e.message || String(e), "error");
+      }
+    }
   }
 
   async function openTaskDetail(taskOrId) {
     const detail = ensureTaskDetailModal();
     if (!taskOrId) return;
-    const task = typeof taskOrId === "string"
-      ? await loadTaskDetail(taskOrId)
-      : await loadTaskDetail(taskOrId.id);
+    const version = ++detailVersion;
+    const taskId = typeof taskOrId === "string" ? taskOrId : taskOrId.id;
+    detail.currentTask = null;
+    detail.modal.setAttribute("hidden", "");
+    const task = await loadTaskDetail(taskId);
+    if (version !== detailVersion) return;
 
     detail.currentTask = task;
     if (detail.checklistNoteInput) {
@@ -701,8 +720,32 @@
       ].filter(Boolean).join(" | ");
     }
 
-    await CN.ensureCleaningChecklist(task.id);
-    const checklistItems = await loadTaskChecklistItems(task.id);
+    detail.checklist.replaceChildren();
+    detail.checklistHint.textContent = "Loading checklist…";
+    detail.refGallery.textContent = "Loading photos…";
+    detail.workGallery.textContent = "Loading photos…";
+    updateTaskDetailActions(task);
+    detail.doneBtn.disabled = true;
+    detail.modal.removeAttribute("hidden");
+    detail.modal.querySelector(".cn-modal__panel").scrollTop = 0;
+    loadDetailGallery(detail.refGallery, { propertyId: task.property_id, tag: "reference" }, version);
+    loadDetailGallery(detail.workGallery, { taskId: task.id }, version);
+    let checklistItems;
+    try {
+      checklistItems = await loadTaskChecklistItems(task.id);
+      if (!checklistItems.length && version === detailVersion) {
+        await CN.ensureCleaningChecklist(task.id);
+        checklistItems = await loadTaskChecklistItems(task.id);
+      }
+    } catch (e) {
+      if (version === detailVersion) {
+        detail.checklistHint.textContent = "Unable to load checklist. Reopen details to retry.";
+        toast(e.message || String(e), "error");
+      }
+      return;
+    }
+    if (version !== detailVersion) return;
+    detail.doneBtn.disabled = false;
     const checklistStats = renderTaskChecklist(detail.checklist, checklistItems, async (item, done, labelEl, inputEl) => {
       try {
         await updateTaskChecklistItem(item.id, done);
@@ -713,7 +756,7 @@
           acc.total += 1;
           return acc;
         }, { done: 0, total: 0 });
-        if (detail.checklistHint) {
+        if (detail.checklistHint && version === detailVersion) {
           detail.checklistHint.textContent = counts.total ? `${counts.done}/${counts.total} done` : "No checklist items yet.";
         }
       } catch (e) {
@@ -724,19 +767,6 @@
     if (detail.checklistHint) {
       detail.checklistHint.textContent = checklistStats.total ? `${checklistStats.done}/${checklistStats.total} done` : "No checklist items yet.";
     }
-
-    const [refRaw, workRaw] = await Promise.all([
-      loadMediaLinks({ propertyId: task.property_id, tag: "reference" }),
-      loadMediaLinks({ taskId: task.id })
-    ]);
-    const refItems = await attachSignedUrls(refRaw);
-    const workItems = await attachSignedUrls(workRaw);
-    renderGallery(detail.refGallery, refItems);
-    renderGallery(detail.workGallery, workItems);
-
-    updateTaskDetailActions(task);
-    detail.modal.removeAttribute("hidden");
-    detail.modal.querySelector(".cn-modal__panel").scrollTop = 0;
   }
 
   function statusBadge(status) {
