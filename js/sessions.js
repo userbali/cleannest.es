@@ -46,30 +46,6 @@
     return startLabel || endLabel || "";
   }
 
-  function getMediaBucket() {
-    const cfg = window.CN_CONFIG || {};
-    const bucket = String(cfg.SUPABASE_MEDIA_BUCKET || "media").trim();
-    return bucket || "media";
-  }
-
-  async function attachSignedUrls(items) {
-    const list = Array.isArray(items) ? items : [];
-    if (!list.length) return [];
-    const bucket = getMediaBucket();
-    const paths = list.map((item) => item.media && item.media.path).filter(Boolean);
-    if (!paths.length) return list;
-    const { data, error } = await CN.sb.storage.from(bucket).createSignedUrls(paths, 3600);
-    if (error) throw error;
-    const urlMap = new Map();
-    (data || []).forEach((row) => {
-      if (row && row.path) urlMap.set(row.path, row.signedUrl || "");
-    });
-    return list.map((item) => ({
-      ...item,
-      signedUrl: item.media && item.media.path ? (urlMap.get(item.media.path) || "") : ""
-    }));
-  }
-
   function fmtPhotoDate(ts) {
     if (!ts) return "";
     const d = new Date(ts);
@@ -119,13 +95,9 @@
     const gallery = document.createElement("div");
     gallery.className = "gallery";
     list.forEach((item) => {
-      const shot = document.createElement("div");
+      const shot = document.createElement("cn-photo-card");
       shot.className = "shot";
-      const img = document.createElement("img");
-      img.src = item.signedUrl || "";
-      img.alt = item.tag === "reference" ? "Reference photo" : "Work photo";
-      img.setAttribute("data-action", "open-photo");
-      if (item.signedUrl) img.setAttribute("data-src", item.signedUrl);
+      const img = window.CNPhotos.image(item);
       img.setAttribute("data-date", fmtPhotoDate(item.media && item.media.created_at) || "");
       img.setAttribute("data-kind", item.tag || "other");
       if (label) img.setAttribute("data-label", label);
@@ -291,8 +263,7 @@
       .neq("tag", "reference")
       .order("created_at", { ascending: false });
     if (error) throw error;
-    const withUrls = await attachSignedUrls(data || []);
-    withUrls.forEach((item) => {
+    (data || []).forEach((item) => {
       if (!map.has(item.task_id)) map.set(item.task_id, []);
       map.get(item.task_id).push(item);
     });

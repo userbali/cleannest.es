@@ -19,7 +19,6 @@
   }
 
   const tenantId = profile.tenant_id;
-  const userId = profile.id;
 
   const roleTag = $("roleTag");
   if (roleTag) roleTag.textContent = profile.role.toUpperCase();
@@ -124,6 +123,9 @@
   }
 
   const referenceHashCache = new Map();
+  const MAX_UPLOAD_IMAGE_DIMENSION = 3072;
+  const UPLOAD_IMAGE_MIME_TYPE = "image/jpeg";
+  const UPLOAD_IMAGE_QUALITY = 0.90;
 
   function extFromMimeType(mimeType) {
     const value = String(mimeType || "").toLowerCase();
@@ -142,6 +144,17 @@
     const raw = String(path || "");
     const m = raw.match(/\/work\/([a-f0-9]{64})_/i);
     return m ? String(m[1]).toLowerCase() : "";
+  }
+
+  function getUploadImageSize(width, height) {
+    const longestSide = Math.max(width, height);
+    const scale = longestSide > MAX_UPLOAD_IMAGE_DIMENSION
+      ? MAX_UPLOAD_IMAGE_DIMENSION / longestSide
+      : 1;
+    return {
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale))
+    };
   }
 
   function canvasToBlob(canvas, mimeType, quality) {
@@ -213,12 +226,13 @@
 
   async function watermarkWorkFile(file) {
     const mimeType = String(file && file.type ? file.type : "");
-    if (!mimeType.startsWith("image/")) return file;
+    if (!mimeType.startsWith("image/")) return { file, preview: null };
 
     const img = await loadImageFromBlob(file);
-    const width = img.naturalWidth || img.width || 0;
-    const height = img.naturalHeight || img.height || 0;
-    if (!width || !height) throw new Error("Invalid work image.");
+    const sourceWidth = img.naturalWidth || img.width || 0;
+    const sourceHeight = img.naturalHeight || img.height || 0;
+    if (!sourceWidth || !sourceHeight) throw new Error("Invalid work image.");
+    const { width, height } = getUploadImageSize(sourceWidth, sourceHeight);
 
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -226,6 +240,9 @@
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Failed to create image context.");
 
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, width, height);
 
     const stamp = TIME.dateTimeKey(new Date());
@@ -260,14 +277,13 @@
     ctx.fillText(text, 0, 0);
     ctx.restore();
 
-    const outputType = /^image\/(png|jpeg|webp)$/i.test(mimeType) ? mimeType : "image/jpeg";
-    const quality = outputType === "image/png" ? undefined : 0.92;
-    const blob = await canvasToBlob(canvas, outputType, quality);
-    const ext = extFromMimeType(blob.type || outputType);
-    return new File([blob], withFileExtension(file.name, ext), {
-      type: blob.type || outputType,
+    const blob = await canvasToBlob(canvas, UPLOAD_IMAGE_MIME_TYPE, UPLOAD_IMAGE_QUALITY);
+    const ext = extFromMimeType(blob.type || UPLOAD_IMAGE_MIME_TYPE);
+    const photo = new File([blob], withFileExtension(file.name, ext), {
+      type: blob.type || UPLOAD_IMAGE_MIME_TYPE,
       lastModified: Date.now()
     });
+    return { file: photo, preview: window.CNPhotos.makePreview(canvas) };
   }
 
   async function loadTaskChecklistItems(taskId) {
@@ -353,15 +369,9 @@
     const gallery = document.createElement("div");
     gallery.className = "gallery";
     list.forEach((item) => {
-      const shot = document.createElement("div");
+      const shot = document.createElement("cn-photo-card");
       shot.className = "shot";
-      const img = document.createElement("img");
-      img.loading = "lazy";
-      img.decoding = "async";
-      img.src = item.signedUrl || "";
-      img.alt = item.tag === "reference" ? "Reference photo" : "Work photo";
-      img.setAttribute("data-action", "open-photo");
-      if (item.signedUrl) img.setAttribute("data-src", item.signedUrl);
+      const img = window.CNPhotos.image(item);
       img.setAttribute("data-date", fmtPhotoDate(item.media && item.media.created_at) || "");
       img.setAttribute("data-kind", item.tag || "other");
       shot.appendChild(img);
@@ -374,42 +384,6 @@
       gallery.appendChild(shot);
     });
     container.appendChild(gallery);
-  }
-
-  async function uploadMediaAndLink({ file, path, propertyId, taskId, tag }) {
-    const bucket = getMediaBucket();
-    const mimeType = file.type || "application/octet-stream";
-    const { error: uploadError } = await CN.sb.storage.from(bucket).upload(path, file, { contentType: mimeType });
-    if (uploadError) throw uploadError;
-
-    const { data: mediaRow, error: mediaError } = await CN.sb
-      .from("media")
-      .insert({
-        tenant_id: tenantId,
-        uploader_user_id: userId,
-        path,
-        mime_type: mimeType
-      })
-      .select("id, path, mime_type, created_at")
-      .single();
-    if (mediaError) throw mediaError;
-
-    const linkRow = {
-      tenant_id: tenantId,
-      media_id: mediaRow.id,
-      tag: tag || "other"
-    };
-    if (propertyId) linkRow.property_id = propertyId;
-    if (taskId) linkRow.task_id = taskId;
-
-    const { data: linkData, error: linkError } = await CN.sb
-      .from("media_links")
-      .insert(linkRow)
-      .select("id, tag, created_at")
-      .single();
-    if (linkError) throw linkError;
-
-    return { ...linkData, media: mediaRow };
   }
 
   function renderTaskChecklist(container, items, onToggle) {
@@ -658,9 +632,9 @@
         continue;
       }
       const watermarked = await watermarkWorkFile(file);
-      await uploadMediaAndLink({
-        file: watermarked,
-        path: buildWorkPath(task.id, watermarked, sourceHash),
+      await window.CNPhotos.upload({
+        ...watermarked,
+        path: buildWorkPath(task.id, watermarked.file, sourceHash),
         propertyId: task.property_id,
         taskId: task.id,
         tag: "after"
@@ -683,9 +657,7 @@
     const current = () => version === detailVersion && galleryLoads.get(container) === request;
     try {
       const rows = await loadMediaLinks(filter);
-      if (!current()) return;
-      const items = await attachSignedUrls(rows);
-      if (current()) renderGallery(container, items);
+      if (current()) renderGallery(container, rows);
     } catch (e) {
       if (current()) {
         container.textContent = "Unable to load photos. Reopen details to retry.";

@@ -52,15 +52,30 @@
     return lb;
   }
 
-  function renderAtIndex() {
+  async function renderAtIndex() {
     const lb = ensureLightbox();
     const img = lb.querySelector("#lbImg");
     const t = lb.querySelector("#lbTitle");
     const item = LightboxState.items[LightboxState.index];
     if (!item) return;
 
-    img.src = item.src;
     t.textContent = item.title || "Photo";
+    img.removeAttribute("src");
+    img.alt = "Loading photo…";
+    try {
+      let url = item.src;
+      if (item.path) {
+        const bucket = String(window.CN_CONFIG?.SUPABASE_MEDIA_BUCKET || "media").trim() || "media";
+        const { data, error } = await window.CN.sb.storage.from(bucket).createSignedUrl(item.path, 3600);
+        if (error || !data?.signedUrl) throw new Error("Photo unavailable");
+        url = data.signedUrl;
+      }
+      if (LightboxState.items[LightboxState.index] !== item) return;
+      img.alt = "Full size photo";
+      img.src = url;
+    } catch {
+      if (LightboxState.items[LightboxState.index] === item) img.alt = "Unable to open photo. Please try again.";
+    }
   }
 
   function open(items, startIndex = 0) {
@@ -115,6 +130,7 @@
 
       const imgs = Array.from(gallery.querySelectorAll('img[data-action="open-photo"]'));
       const items = imgs.map((el) => ({
+        path: el.dataset.mediaPath,
         src: el.getAttribute("data-src") || el.src,
         title: buildTitleFromImg(el),
       }));
